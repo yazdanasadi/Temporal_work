@@ -1,54 +1,71 @@
-# Temporal For Hawki RAG
+# Learning Temporal For Hawki RAG
 
-This directory is a small Temporal Python lab for learning how to orchestrate
-dependent background jobs. The same pattern is useful for a RAG system like
-`hawki-rag`, where ingestion usually has ordered steps.
+These are my notes for learning Temporal with a tiny Python example, then
+mapping the idea to the real `hawki-rag` pipeline.
+
+The main thing I want to understand:
 
 ```text
-crawl/load document -> chunk text -> embed/index chunks
+Laravel starts the work.
+Temporal remembers the workflow.
+Workers do the actual work.
+Qdrant stores vectors.
+Neo4j stores graph data.
+PostgreSQL stores app metadata and Temporal state.
 ```
 
-The sample code uses simple names:
+## The Simple Idea
+
+Temporal is not the scraper, converter, vector database, or Laravel app.
+
+Temporal is the coordinator.
+
+It remembers:
+
+```text
+scraping started
+scraping finished
+conversion started
+conversion finished
+ingestion started
+ingestion finished
+```
+
+If a worker dies, Temporal still remembers the last completed step.
+
+## The Demo In This Repo
+
+This playground uses fake jobs:
 
 ```text
 Job 3 -> Job 2 -> Job 1
 ```
 
-Think of them as placeholders for real RAG jobs:
-
-| Sample job | RAG equivalent |
-| --- | --- |
-| Job 3 creates a number | Fetch/load source document |
-| Job 2 doubles it | Parse/chunk/clean content |
-| Job 1 formats the result | Store embeddings / update index |
-
-## Why Temporal Matters For RAG
-
-Temporal is useful when a RAG pipeline has work that must survive crashes,
-retries, restarts, and long waits.
-
-Important RAG use cases:
-
-- document ingestion
-- web crawling
-- file parsing
-- chunk generation
-- embedding creation
-- vector-store indexing
-- retrying failed API calls
-- tracking where each document is in the pipeline
-- resuming after a worker/container restart
-
-The key idea:
+That maps to the real RAG pipeline like this:
 
 ```text
-Workflow = durable plan
-Activity = real work
-Worker = process that runs the work
-Task queue = mailbox for a worker type
+Job 3 = scraper phase
+Job 2 = converter phase
+Job 1 = ingestion phase
 ```
 
-## Local Quick Start
+The demo is intentionally simple:
+
+```text
+Job 3 takes a name and creates a number.
+Job 2 doubles the number.
+Job 1 formats the final result.
+```
+
+For example, `Temporal learner` has length `16`, so:
+
+```text
+Job 3 returns 16
+Job 2 returns 32
+Job 1 returns "Final result for Temporal learner: 32"
+```
+
+## Run It
 
 Start Temporal:
 
@@ -56,34 +73,30 @@ Start Temporal:
 docker compose up -d
 ```
 
-Install Python dependencies:
+Install dependencies:
 
 ```bash
 uv sync
 ```
 
-Run the full demo in one process:
+Run everything in one command:
 
 ```bash
 uv run python -m temporal_hello.run_once
 ```
 
-Show more logs:
+This starts temporary workers, runs one workflow, prints the result, then exits.
+
+Useful debug version:
 
 ```bash
 LOG_LEVEL=DEBUG uv run python -m temporal_hello.run_once
 ```
 
-Open the Temporal UI:
+Open Temporal UI:
 
 ```text
 http://localhost:8080
-```
-
-Temporal API:
-
-```text
-localhost:7233
 ```
 
 Stop Temporal:
@@ -92,167 +105,173 @@ Stop Temporal:
 docker compose down
 ```
 
-## Run Workers Separately
+## Run It Like Real Workers
 
-Use this mode to watch the chain of events in the Temporal UI.
+In real life, workers keep running and wait for work.
 
-Open one terminal per command:
+Open separate terminals:
 
 ```bash
 uv run python -m temporal_hello.worker_job1
 uv run python -m temporal_hello.worker_job2
 uv run python -m temporal_hello.worker_job3
+```
+
+Then start a workflow:
+
+```bash
 uv run python -m temporal_hello.starter Alice
 ```
 
-Then open `http://localhost:8080` and inspect the `JobChainWorkflow` history.
+Now check Temporal UI. Search for `JobChainWorkflow`.
 
-## Scheduled Runs
+For `Alice`, the result should be:
 
-Temporal can start workflows on a schedule. That is useful for keeping RAG
-sources fresh when URLs change over time.
+```text
+Alice length = 5
+Job 2 doubles it = 10
+Final result for Alice: 10
+```
 
-Create a daily schedule:
+## What To Inspect In Temporal UI
+
+Open the workflow run and inspect the history.
+
+The important events are:
+
+```text
+WorkflowExecutionStarted
+ActivityTaskScheduled: job_3_pick_number
+ActivityTaskCompleted: job_3_pick_number
+ActivityTaskScheduled: job_2_double_number
+ActivityTaskCompleted: job_2_double_number
+ActivityTaskScheduled: job_1_format_result
+ActivityTaskCompleted: job_1_format_result
+WorkflowExecutionCompleted
+```
+
+That is the whole chain.
+
+If a workflow is stuck at:
+
+```text
+WorkflowTaskScheduled
+```
+
+then the workflow worker is not running. Start:
 
 ```bash
-uv run python -m temporal_hello.schedule daily --name docs-site --trigger-now --replace
+uv run python -m temporal_hello.worker_job1
 ```
 
-Create weekly or monthly schedules:
+The browser console may show video codec warnings from Temporal UI. Those are
+not workflow problems.
 
-```bash
-uv run python -m temporal_hello.schedule weekly --name docs-site
-uv run python -m temporal_hello.schedule monthly --name docs-site
-```
+## The Four Temporal Words
 
-Use `--replace` when changing an existing source from daily to weekly/monthly.
+### Workflow
 
-Delete a schedule:
+The durable plan.
 
-```bash
-uv run python -m temporal_hello.schedule daily --schedule-id job-chain-daily --delete-only
-```
-
-In `hawki-rag`, Laravel can create these schedules when an admin configures a
-source:
+In this repo:
 
 ```text
-source URL = https://example.com/docs
-refresh = daily / weekly / monthly
-Temporal schedule starts IngestSourceWorkflow
+temporal_hello/workflows.py
 ```
 
-Recommended refresh flow:
+The workflow says:
 
 ```text
-1. Temporal schedule starts IngestSourceWorkflow.
-2. Scraper checks the URL and writes new/changed files to the shared volume.
-3. Converter scans the shared volume and creates/updates .md files.
-4. Ingestion worker re-indexes changed .md files.
-5. Old indexed chunks for updated URLs are replaced or marked stale.
-6. RAG search now uses the latest ingested content.
+run Job 3
+then run Job 2
+then run Job 1
+return the result
 ```
 
-For freshness, store enough metadata in the RAG app database to compare changes:
+In `hawki-rag`, the workflow should say:
 
 ```text
-source_url
-last_scraped_at
-content_hash / etag / last_modified
-workflow_id
-document_version
-index_status
+run scraper phase
+then run converter phase
+then run ingestion phase
+mark source ready
 ```
 
-Temporal owns the schedule and workflow history. The RAG app owns URL metadata,
-document versions, and index status. Use one stable schedule ID per source, for
-example `hawki-rag-refresh-docs-site`.
+### Activity
 
-## Important Files
+The real work.
 
-| File | Purpose |
-| --- | --- |
-| `temporal_hello/starter.py` | Starts a workflow execution |
-| `temporal_hello/workflows.py` | Defines the durable order of jobs |
-| `temporal_hello/activities.py` | Defines the actual job functions |
-| `temporal_hello/worker_job1.py` | Runs workflow tasks and Job 1 activity tasks |
-| `temporal_hello/worker_job2.py` | Runs Job 2 activity tasks |
-| `temporal_hello/worker_job3.py` | Runs Job 3 activity tasks |
-| `temporal_hello/models.py` | Typed payloads passed between jobs |
-| `temporal_hello/schedule.py` | Creates daily, weekly, or monthly workflow schedules |
-| `temporal_hello/task_queues.py` | Task queue names |
-| `docker-compose.yml` | Local Temporal Server stack |
-
-## What PostgreSQL Does
-
-PostgreSQL is Temporal's durable database.
-
-It stores:
-
-- workflow executions
-- workflow event history
-- activity state
-- retry state
-- timers
-- namespaces
-- task queue metadata
-
-For `hawki-rag`, this is the important part: if an ingestion worker dies after
-chunking but before embedding, Temporal still knows what already happened.
-When the worker comes back, the workflow can continue from the stored history.
-
-This database belongs to Temporal Server. Your RAG app should store its own
-documents, markdown files, chunks, embeddings, and indexes in the RAG storage
-layer, not inside Temporal's PostgreSQL database.
-
-## What Elasticsearch Does
-
-Elasticsearch is used by Temporal for visibility/search in this local Compose
-setup.
-
-It helps the UI and CLI list/filter workflow executions by fields like:
-
-- `WorkflowId`
-- `WorkflowType`
-- `ExecutionStatus`
-- `StartTime`
-- `CloseTime`
-- `TaskQueue`
-
-
-## What Namespaces Do
-
-A Temporal namespace is a workspace for workflows. we are using `default` here but for my RAG system, useful namespaces are something like:
+In this repo:
 
 ```text
-hawki-rag-dev
-hawki-rag-staging
-hawki-rag-prod
+temporal_hello/activities.py
 ```
 
-Namespaces isolate workflow runs and can have different retention settings.
-The local `default` namespace has a short retention period, so completed workflow history is not kept forever.
+In `hawki-rag`, activities should do things like:
+
+```text
+call external scraper service
+call external converter service
+read markdown files
+chunk text
+create embeddings
+write to Qdrant
+write to Neo4j
+update PostgreSQL metadata
+```
+
+### Worker
+
+A process/container that polls Temporal and runs workflow/activity code.
+
+In this repo:
+
+```text
+worker_job1.py
+worker_job2.py
+worker_job3.py
+```
+
+In `hawki-rag`, workers should probably be separate containers:
+
+```text
+workflow worker
+scraper adapter worker
+converter adapter worker
+ingestion worker
+```
+
+### Task Queue
+
+A named mailbox.
+
+The workflow puts work into a task queue. A worker listens to that task queue.
+
+Example:
+
+```text
+chain-job-3-task-queue -> worker_job3.py
+chain-job-2-task-queue -> worker_job2.py
+chain-job-1-task-queue -> worker_job1.py
+```
+
+For `hawki-rag`:
+
+```text
+rag-workflow-task-queue
+rag-scraper-task-queue
+rag-converter-task-queue
+rag-ingestion-task-queue
+```
 
 ## How This Maps To Hawki RAG
 
-For `hawki-rag`, think of Temporal as the durable coordinator for this pipeline:
+The real pipeline should be simple:
 
 ```text
-scraper worker -> file inspector/converter worker -> ingestion worker
-```
+Laravel
+  -> starts IngestSourceWorkflow
 
-In Temporal terms:
-
-```text
-Workflow  = decides the order of the pipeline
-Activity  = does one real piece of work
-Worker    = process/container that runs activities
-Task queue = route work to the correct worker type
-```
-
-A real workflow could look like this:
-
-```text
 IngestSourceWorkflow
   -> scrape_source activity
   -> inspect_and_convert_files activity
@@ -260,210 +279,300 @@ IngestSourceWorkflow
   -> mark_source_ready activity
 ```
 
-Each activity should run on the worker that owns that job:
+The scraper and converter are external services, outside the RAG repo.
+
+So the Temporal activities in `hawki-rag` are adapters:
 
 ```text
-scraper-task-queue    -> scraper workers
-converter-task-queue  -> converter workers
-ingestion-task-queue  -> ingestion workers
-```
+scrape_source activity
+  -> calls external scraper service
+  -> waits/polls until scraper finishes
+  -> returns small status
 
-The workflow does not scrape, convert, or ingest by itself. It only schedules
-those activities and waits for their results.
-
-Recommended data flow:
-
-```text
-1. Client starts IngestSourceWorkflow with a source URL/config.
-2. Workflow schedules scrape_source on scraper-task-queue.
-3. Scraper worker writes every found file into a shared volume.
-4. Scraper activity returns a small status, for example the source ID and shared-volume path.
-5. Workflow schedules inspect_and_convert_files on converter-task-queue.
-6. Converter worker scans the shared volume for PDFs, images, HTML, docs, and other files.
-7. Converter worker creates .md files and writes them back into the shared volume.
-8. Converter activity returns a small status, for example how many .md files were created.
-9. Workflow schedules ingest_markdown_files on ingestion-task-queue.
-10. Ingestion worker scans the shared volume for .md files, chunks, embeds, and indexes them.
-11. Workflow completes with the final ingestion status.
-```
-
-Important Temporal pattern: workers still do not call each other directly.
-
-```text
-scraper worker   -> writes raw files to shared volume
-workflow         -> schedules converter phase
-converter worker -> scans shared volume and writes .md files
-workflow         -> schedules ingestion phase
-ingestion worker -> scans .md files and indexes them
-```
-
-In this design, the shared volume is the handoff point:
-
-```text
-shared-volume/
-  source-123/
-    raw/
-      manual.pdf
-      guide.docx
-      page.html
-      screenshot.png
-    markdown/
-      manual.md
-      guide.md
-      page.md
-    ingest/
-      manifest.json
-```
-
-The workflow only needs small phase results:
-
-```text
-ScrapeResult
-  source_id = "source-123"
-  raw_dir = "/shared/source-123/raw"
-  files_found = 42
-
-ConvertResult
-  source_id = "source-123"
-  markdown_dir = "/shared/source-123/markdown"
-  markdown_files_created = 37
-
-IngestionResult
-  source_id = "source-123"
-  documents_indexed = 37
-```
-
-This keeps the design simple:
-
-```text
-Temporal stores phase state and retry history.
-The shared volume stores raw files and .md files.
-The RAG/vector/search layer stores chunks, embeddings, and indexes.
-```
-
-If conversion becomes slow or huge later, you can split it:
-
-```text
 inspect_and_convert_files activity
-  -> scans the shared volume
-  -> converts files in batches
-  -> writes .md files
+  -> calls external converter service
+  -> waits/polls until converter finishes
+  -> returns small status
+
+ingest_markdown_files activity
+  -> reads markdown
+  -> chunks text
+  -> creates embeddings
+  -> writes Qdrant
+  -> writes Neo4j
+  -> updates PostgreSQL
 ```
 
-Or, for maximum visibility per file:
+Workers should not call each other directly.
+
+Do this:
 
 ```text
-ConvertSourceWorkflow
-  -> inspect_shared_volume activity
-  -> start one ConvertFileWorkflow per file
+scraper activity returns to workflow
+workflow schedules converter activity
+converter activity returns to workflow
+workflow schedules ingestion activity
 ```
 
-But start with the simple phase-based version first.
+Not this:
 
-Important rule: pass small references/status through Temporal, not huge files.
+```text
+scraper calls converter
+converter calls ingestion
+```
 
-Good Temporal payloads:
+The workflow is the thing that controls the order.
+
+## Shared Storage
+
+The scraper and converter services are outside the RAG repo, so they need a
+common handoff place.
+
+Use shared storage:
+
+```text
+/shared/sources/{source_id}/raw/
+/shared/sources/{source_id}/markdown/
+/shared/sources/{source_id}/ingest/manifest.json
+```
+
+Or object storage if the services live in different deployments:
+
+```text
+s3://hawki-rag/sources/{source_id}/raw/
+s3://hawki-rag/sources/{source_id}/markdown/
+```
+
+Temporal should not carry big file contents.
+
+Good Temporal payload:
 
 ```text
 source_id = "source-123"
-raw_dir = "/shared/source-123/raw"
-markdown_dir = "/shared/source-123/markdown"
+raw_dir = "/shared/sources/source-123/raw"
+markdown_dir = "/shared/sources/source-123/markdown"
+files_found = 42
+markdown_files_created = 37
 ```
 
-Avoid putting large HTML, markdown, chunks, or embeddings directly inside
-workflow/activity return values. Store large data in your RAG storage layer and
-pass IDs/paths through Temporal.
-
-If one scrape creates many independent sources, use child workflows:
+Bad Temporal payload:
 
 ```text
-IngestWebsiteWorkflow
-  -> scrape_site activity
-  -> start one IngestSourceWorkflow per source directory
-
-IngestSourceWorkflow
-  -> scrape_source activity
-  -> inspect_and_convert_files activity
-  -> ingest_markdown_files activity
+full PDF content
+full markdown content
+all chunks
+embedding vectors
+large HTML pages
 ```
 
-This gives better visibility and retry control per source.
+## Who Stores What
 
-## Reliability Notes
+### Temporal + PostgreSQL
 
-Use Temporal for orchestration, reliability, and visibility.
-
-The sample workflow already uses activity retries:
+Temporal uses PostgreSQL to store workflow state:
 
 ```text
-maximum attempts: 3
-backoff: exponential
+workflow history
+activity retries
+timers
+task queue state
+schedules
+namespace data
 ```
 
-For `hawki-rag`, use retries around flaky work:
+Do not write app data directly into Temporal tables.
 
-- network requests
-- LLM calls
-- embedding API calls
-- vector DB writes
-- file downloads
+### Laravel + PostgreSQL
 
-Use timeouts for every activity, especially scraper and embedding calls. A stuck
-request should become a visible Temporal failure or retry, not a silent hanging
-worker.
-
-Scale workers independently:
+Laravel stores app metadata:
 
 ```text
-more scraper workers    -> faster crawling
-more converter workers  -> faster .md generation
-more ingestion workers  -> faster chunk/embed/index work
+sources
+documents
+users
+workflow IDs
+schedule IDs
+ingestion status
+etag / last_modified / content_hash
+document versions
 ```
 
-Temporal stores the pipeline state:
+Use separate databases or schemas if possible:
 
 ```text
-scrape scheduled
-scrape completed
-conversion scheduled
-conversion completed
-ingestion scheduled
-ingestion completed
-workflow completed
+temporal
+hawki_rag
 ```
 
-Your RAG storage stores the data:
+### Qdrant
+
+Qdrant stores vectors:
 
 ```text
-raw scraped files
-.md files
-chunks
-embeddings
-vector index records
-document metadata
+chunk embeddings
+semantic-search payloads
+source_id
+document_id
+chunk_id
+version
 ```
+
+When a URL changes, old vectors for that document should be replaced, not
+duplicated.
+
+### Neo4j
+
+Neo4j stores graph data:
+
+```text
+entities
+relationships
+document links
+source graph
+knowledge graph
+```
+
+Use stable IDs and upsert/merge style writes so retries do not create duplicate
+nodes.
+
+## Scheduling
+
+Temporal can start workflows daily, weekly, or monthly.
+
+Create a daily schedule:
+
+```bash
+uv run python -m temporal_hello.schedule daily --name docs-site --trigger-now --replace
+```
+
+Weekly or monthly:
+
+```bash
+uv run python -m temporal_hello.schedule weekly --name docs-site --replace
+uv run python -m temporal_hello.schedule monthly --name docs-site --replace
+```
+
+Delete a schedule:
+
+```bash
+uv run python -m temporal_hello.schedule daily --schedule-id job-chain-daily --delete-only
+```
+
+In `hawki-rag`, Laravel should create/update/delete Temporal schedules when an
+admin configures source refresh.
+
+Example:
+
+```text
+source URL = https://example.com/docs
+refresh = daily
+schedule ID = hawki-rag-refresh-docs-site
+workflow = IngestSourceWorkflow
+```
+
+## Keeping RAG Fresh
+
+A scheduled workflow should do this:
+
+```text
+1. Scraper checks source URL.
+2. Scraper detects changed/new files.
+3. Converter updates .md files.
+4. Ingestion replaces old Qdrant chunks/vectors.
+5. Ingestion updates Neo4j graph data.
+6. PostgreSQL metadata is updated.
+7. RAG search uses fresh content.
+```
+
+Useful metadata:
+
+```text
+source_url
+last_scraped_at
+etag
+last_modified
+content_hash
+document_version
+temporal_workflow_id
+temporal_schedule_id
+index_status
+```
+
+## Reliability Rules
+
+Use retries and timeouts for activities.
+
+Good retry targets:
+
+```text
+external scraper API calls
+external converter API calls
+file/object storage operations
+embedding calls
+Qdrant writes
+Neo4j writes
+PostgreSQL metadata updates
+```
+
+Activities should be idempotent.
+
+That means if Temporal retries an activity, it should not create duplicate
+vectors, duplicate graph nodes, or broken file state.
 
 Keep side effects in activities, not workflows.
 
-Good workflow code:
+Workflow code should mostly do this:
 
 ```text
-decide the order of steps
-wait for activities
-handle success/failure
-start child workflows
-accept signals/cancellations
+decide order
+schedule activities
+wait for results
+handle failure/cancel
 return final state
 ```
 
-Good activity code:
+Activity code should do this:
 
 ```text
-call the scraper service
-read/write raw files
-create .md files
-chunk markdown
-create embeddings
-write to vector/search indexes
-update document status
+call APIs
+read/write files
+write Qdrant
+write Neo4j
+update PostgreSQL
 ```
+
+## Important Files In This Playground
+
+| File | What it teaches |
+| --- | --- |
+| `temporal_hello/workflows.py` | How a workflow controls the order |
+| `temporal_hello/activities.py` | How real work is registered as activities |
+| `temporal_hello/worker_job1.py` | Workflow worker + Job 1 worker |
+| `temporal_hello/worker_job2.py` | Job 2 worker |
+| `temporal_hello/worker_job3.py` | Job 3 worker |
+| `temporal_hello/starter.py` | Starts one workflow |
+| `temporal_hello/schedule.py` | Creates daily/weekly/monthly schedules |
+| `temporal_hello/task_queues.py` | Names of the task queues |
+| `temporal_hello/models.py` | Typed payloads passed between steps |
+| `temporal_hello/run_once.py` | Runs the whole demo in one command |
+
+## My Final Mental Model
+
+```text
+Laravel = button/API/admin control
+Temporal = reliable memory and coordinator
+Workflow = plan
+Activity = real work
+Worker = container that runs work
+Task queue = mailbox
+PostgreSQL = app metadata + Temporal persistence
+Qdrant = vectors
+Neo4j = graph
+External scraper = scraping service
+External converter = file-to-markdown service
+```
+
+Temporal replaces RabbitMQ for this orchestration use case.
+
+The main win is not just queueing. The main win is that Temporal remembers the
+whole process and can continue after failures.
