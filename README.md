@@ -68,6 +68,12 @@ Run the full demo in one process:
 uv run python -m temporal_hello.run_once
 ```
 
+Show more logs:
+
+```bash
+LOG_LEVEL=DEBUG uv run python -m temporal_hello.run_once
+```
+
 Open the Temporal UI:
 
 ```text

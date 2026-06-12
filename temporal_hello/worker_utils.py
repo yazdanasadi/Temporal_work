@@ -6,10 +6,11 @@ from typing import Any
 
 from temporalio.worker import Worker
 
-from temporal_hello.config import configure_logging, connect_client
+from temporal_hello.config import configure_logging, connect_client, get_logger
 
 
 async def run_workers(*workers: Worker) -> None:
+    get_logger("worker").info("Starting %s worker process(es)", len(workers))
     await asyncio.gather(*(worker.run() for worker in workers))
 
 
@@ -23,5 +24,11 @@ async def run_activity_worker(
     client = await connect_client()
     worker = Worker(client, task_queue=task_queue, activities=list(activities))
 
-    print(f"{label} listening on task queue: {task_queue}")
+    activity_names = ", ".join(activity.__name__ for activity in activities)
+    get_logger("worker").info(
+        "%s listening on task_queue=%s activities=%s",
+        label,
+        task_queue,
+        activity_names,
+    )
     await worker.run()

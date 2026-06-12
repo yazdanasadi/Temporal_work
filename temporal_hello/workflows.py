@@ -30,8 +30,9 @@ ACTIVITY_RETRY_POLICY = RetryPolicy(
 class JobChainWorkflow:
     @workflow.run
     async def run(self, input: ChainInput) -> ChainResult:
-        workflow.logger.info("Chain workflow started for %s", input.name)
+        workflow.logger.info("Workflow started with input=%s", input)
 
+        workflow.logger.info("Scheduling Job 3 on task queue %s", JOB_3_TASK_QUEUE)
         state = await workflow.execute_activity(
             pick_starting_number,
             input,
@@ -39,8 +40,9 @@ class JobChainWorkflow:
             retry_policy=ACTIVITY_RETRY_POLICY,
             task_queue=JOB_3_TASK_QUEUE,
         )
-        workflow.logger.info("Job 3 completed with %s", state)
+        workflow.logger.info("Job 3 returned state=%s", state)
 
+        workflow.logger.info("Scheduling Job 2 on task queue %s", JOB_2_TASK_QUEUE)
         state = await workflow.execute_activity(
             double_number,
             state,
@@ -48,8 +50,9 @@ class JobChainWorkflow:
             retry_policy=ACTIVITY_RETRY_POLICY,
             task_queue=JOB_2_TASK_QUEUE,
         )
-        workflow.logger.info("Job 2 completed with %s", state)
+        workflow.logger.info("Job 2 returned state=%s", state)
 
+        workflow.logger.info("Scheduling Job 1 on task queue %s", JOB_1_TASK_QUEUE)
         result = await workflow.execute_activity(
             format_result,
             state,
@@ -57,6 +60,6 @@ class JobChainWorkflow:
             retry_policy=ACTIVITY_RETRY_POLICY,
             task_queue=JOB_1_TASK_QUEUE,
         )
-        workflow.logger.info("Job 1 completed with %s", result)
+        workflow.logger.info("Workflow completed with result=%s", result)
 
         return result
